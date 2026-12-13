@@ -70,6 +70,43 @@ object PageRescueJs {
           el.scrollIntoView({block: 'center', inline: 'center'});
           return offscreen(el) ? 'still-offscreen' : 'moved-box';
         }
+        function contains(a, b) {
+          var r = a.getBoundingClientRect(), c = b.getBoundingClientRect();
+          return r.top <= c.top + 1 && r.bottom >= c.bottom - 1 &&
+                 r.left <= c.left + 1 && r.right >= c.right - 1;
+        }
+        // 弹窗卡片的高度被压成一条线（实测 #renew-dialog 只有 2px），
+        // 里面的验证框从卡片里“溢出”，又被卡片裁掉，所以只剩一条白线。
+        // 做法：从验证框往上，凡是装不下它的祖先，都撑开高度、不再裁剪。
+        function unclip(el) {
+          var n = 0, p = el.parentElement;
+          while (p && p !== document.body && p !== document.documentElement) {
+            if (!contains(p, el)) {
+              p.style.setProperty('height', 'auto', 'important');
+              p.style.setProperty('min-height', '0', 'important');
+              p.style.setProperty('max-height', 'none', 'important');
+              p.style.setProperty('overflow', 'visible', 'important');
+              n++;
+            }
+            p = p.parentElement;
+          }
+          return n;
+        }
+        // 没有验证框、但有弹窗卡片塌成一条线时：把固定层里又细又宽、而且有子元素的元素撑开。
+        function expandThin() {
+          var n = 0;
+          document.querySelectorAll('body *').forEach(function(e) {
+            var r = e.getBoundingClientRect();
+            if (r.height > 6 || r.width < 150 || e.children.length === 0) return;
+            if (!isShown(e) || !fixedAncestor(e)) return;
+            e.style.setProperty('height', 'auto', 'important');
+            e.style.setProperty('min-height', '0', 'important');
+            e.style.setProperty('max-height', 'none', 'important');
+            e.style.setProperty('overflow', 'visible', 'important');
+            n++;
+          });
+          return n;
+        }
         function describe(el) {
           var r = el.getBoundingClientRect();
           var cls = (typeof el.className === 'string') ? el.className.slice(0, 40) : '';
@@ -88,8 +125,13 @@ object PageRescueJs {
           unlockScroll();
           var out = [];
           var caps = findCaptcha();
-          caps.forEach(function(c) { out.push('验证框 ' + describe(c) + ' -> ' + bringIntoView(c)); });
+          caps.forEach(function(c) {
+            var u = unclip(c);
+            out.push('验证框 ' + describe(c) + ' 撑开了' + u + '层 -> ' + bringIntoView(c));
+          });
           if (caps.length === 0) {
+            var t = expandThin();
+            if (t) out.push('撑开了 ' + t + ' 个塌成一条线的元素');
             var all = document.querySelectorAll('body *');
             var n = 0;
             for (var i = 0; i < all.length && n < 4; i++) {
@@ -121,7 +163,7 @@ object PageRescueJs {
               ' [' + Math.round(r.width) + 'x' + Math.round(r.height) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ']' +
               ' pos=' + s.position + ' disp=' + s.display + ' op=' + s.opacity + ' vis=' + s.visibility +
               ' tf=' + (s.transform === 'none' ? '-' : s.transform.slice(0, 40)) +
-              ' h=' + s.height + ' anim=' + s.animationName;
+              ' h=' + s.height + ' mh=' + s.maxHeight + ' ov=' + s.overflow + ' anim=' + s.animationName;
             if (el.tagName === 'IFRAME') t += ' src=' + (el.src || '').split('?')[0].slice(0, 100);
             return t;
           }
@@ -142,6 +184,18 @@ object PageRescueJs {
           add('验证框容器', list('.cf-turnstile,[data-sitekey],input[name=cf-turnstile-response]')
                 .map(function(e) { return e.tagName === 'INPUT' ? e.parentElement : e; }));
           add('iframe', list('iframe'));
+          var cap0 = list('.cf-turnstile,[data-sitekey],input[name=cf-turnstile-response]')
+                .map(function(e) { return e.tagName === 'INPUT' ? e.parentElement : e; })[0];
+          if (cap0) {
+            out.push('## 验证框往上的各层');
+            var up = cap0.parentElement, k = 0;
+            while (up && up !== document.body && k < 7) { out.push('  ↑ ' + brief(up)); up = up.parentElement; k++; }
+          }
+          var dlg = list('#renew-dialog,dialog,[role=dialog],[aria-modal=true]')[0];
+          if (dlg) {
+            out.push('## 对话框的子元素');
+            Array.prototype.slice.call(dlg.children).slice(0, 8).forEach(function(c) { out.push('  - ' + brief(c)); });
+          }
           var thin = list('body *').filter(function(e) {
             var r = e.getBoundingClientRect();
             return r.height <= 6 && r.width >= 150 && getComputedStyle(e).display !== 'none' && inFixed(e);
@@ -168,7 +222,8 @@ object PageRescueJs {
           function check() {
             var caps = findCaptcha();
             for (var i = 0; i < caps.length; i++) {
-              if (offscreen(caps[i])) { unlockScroll(); bringIntoView(caps[i]); }
+              var u = unclip(caps[i]);
+              if (u > 0 || offscreen(caps[i])) { unlockScroll(); bringIntoView(caps[i]); }
             }
           }
           new MutationObserver(function() {
