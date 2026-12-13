@@ -73,7 +73,7 @@ fun WebViewScreen(
     // 诊断记录：被拦截的请求、加载失败、JS 报错、弹窗事件。续期灰屏时点底部“诊断”查看。
     // 只记不带参数的网址（去掉 ? 后面的部分），避免把登录令牌记下来。
     val diag = remember { java.util.concurrent.ConcurrentLinkedQueue<String>() }
-    fun logDiag(msg: String) { diag.add(msg); while (diag.size > 80) diag.poll() }
+    fun logDiag(msg: String) { diag.add(msg); while (diag.size > 140) diag.poll() }
     fun shortUrl(u: Any?): String = u.toString().substringBefore("?").take(160)
     var showDiag by remember { mutableStateOf(false) }
     // 手机屏幕小：全屏隐藏顶部栏和系统栏，网页用满整个屏幕；
@@ -130,6 +130,24 @@ fun WebViewScreen(
             status = "已尝试把弹窗拉进屏幕，没看到就点“工具 → 缩小视图”"
         }
     }
+    fun inspectPage() {
+        webView?.evaluateJavascript(PageRescueJs.inspect()) { r ->
+            val txt = (r ?: "").removeSurrounding("\"")
+                .replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+            txt.lines().forEach { logDiag("检查：" + it.take(300)) }
+            showDiag = true
+        }
+    }
+    fun openInSystemBrowser() {
+        val u = webView?.url ?: site.homeUrl
+        try {
+            activity?.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))
+            )
+        } catch (e: Exception) {
+            status = "没有可用的系统浏览器"
+        }
+    }
     fun setWide(v: Boolean) {
         wideOn.set(v); wideUi = v
         if (v) webView?.evaluateJavascript(PageRescueJs.wideViewport(1024), null)
@@ -148,6 +166,14 @@ fun WebViewScreen(
                 DropdownMenuItem(
                     text = { Text("找弹窗（把看不到的弹窗拉进屏幕）") },
                     onClick = { menuOpen = false; rescue() }
+                )
+                DropdownMenuItem(
+                    text = { Text("检查弹窗结构（弹窗只剩一条线时用，再发我）") },
+                    onClick = { menuOpen = false; inspectPage() }
+                )
+                DropdownMenuItem(
+                    text = { Text("用系统浏览器打开当前页") },
+                    onClick = { menuOpen = false; openInSystemBrowser() }
                 )
                 DropdownMenuItem(
                     text = { Text(if (wideUi) "恢复正常视图" else "缩小视图（整页缩小，一屏看更多）") },
@@ -325,8 +351,14 @@ fun WebViewScreen(
                             popupWebView = null
                         }
                         override fun onConsoleMessage(m: ConsoleMessage): Boolean {
-                            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR)
+                            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                                 logDiag("JS报错 " + m.message().take(120))
+                                // 网站按需加载的脚本块没下载下来（连接中途断了），弹窗之类的功能
+                                // 就会缺零件：灰屏、点了没反应。直接提示，别让人干等。
+                                if (m.message().contains("dynamically imported module")) {
+                                    status = "页面脚本没加载全（网络连接中断），请点 工具→刷新，等页面完整加载后再点续期"
+                                }
+                            }
                             return false
                         }
                     }
@@ -337,7 +369,7 @@ fun WebViewScreen(
                         ): WebResourceResponse? {
                             if (blockAdsOn.get() && AdBlocker.shouldBlock(request, siteHost)) {
                                 logDiag("已拦截 " + shortUrl(request.url))
-                                return AdBlocker.emptyResponse()
+                                return AdBlocker.blockedResponse(request.url.toString())
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -463,7 +495,11 @@ fun WebViewScreen(
     } // Box
 
     if (showDiag) {
-        val text = diag.joinToString("\n").ifBlank { "暂无记录。先在页面里点一次“续期”，再回来看。" }
+        // 第一行写明环境：系统 WebView 版本太旧时，新网站的弹窗样式可能整个渲染不出来。
+        val wp = if (android.os.Build.VERSION.SDK_INT >= 26) android.webkit.WebView.getCurrentWebViewPackage() else null
+        val env = "环境：WebView ${wp?.packageName ?: "?"} ${wp?.versionName ?: "?"}；" +
+            "Android ${android.os.Build.VERSION.RELEASE}；${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+        val text = env + "\n" + diag.joinToString("\n").ifBlank { "暂无记录。先在页面里点一次“续期”，再回来看。" }
         val clipboard = LocalClipboardManager.current
         AlertDialog(
             onDismissRequest = { showDiag = false },
