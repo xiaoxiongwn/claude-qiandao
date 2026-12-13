@@ -98,6 +98,31 @@ object AdBlocker {
     fun emptyResponse(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
+    /** 拦截广告脚本时返回的“替身”。
+     *  只返回空内容、又不带跨域头，页面上 <script crossorigin> 会直接报
+     *  “blocked by CORS policy”，很多站就靠这个错误（或 window.adsbygoogle 不存在）
+     *  判断“你装了广告拦截”，然后弹出一层灰色提示。
+     *  所以：脚本类请求返回 200 + 允许跨域 + 一个什么都不做的小脚本，
+     *  并把页面常检查的全局变量（adsbygoogle、dataLayer、gtag）补上。 */
+    fun blockedResponse(url: String): WebResourceResponse {
+        val lower = url.lowercase().substringBefore("?")
+        val isScript = lower.endsWith(".js") || lower.contains("/gtag/js") || lower.contains("/gtm.js")
+        if (!isScript) return emptyResponse()
+        val body = when {
+            lower.contains("adsbygoogle") ->
+                "(window.adsbygoogle=window.adsbygoogle||[]);window.adsbygoogle.loaded=true;"
+            lower.contains("googletagmanager") || lower.contains("google-analytics") ->
+                "window.dataLayer=window.dataLayer||[];" +
+                    "window.gtag=window.gtag||function(){window.dataLayer.push(arguments);};"
+            else -> "/* blocked */"
+        }
+        return WebResourceResponse(
+            "application/javascript", "utf-8", 200, "OK",
+            mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"),
+            ByteArrayInputStream(body.toByteArray(Charsets.UTF_8))
+        )
+    }
+
     fun shouldBlock(request: WebResourceRequest, firstPartyHost: String? = null): Boolean {
         val url = request.url.toString()
         // 主页面本身不拦，只拦它加载的子资源（图片、脚本、iframe）。
