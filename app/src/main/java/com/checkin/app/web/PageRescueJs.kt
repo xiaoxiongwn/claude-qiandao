@@ -109,6 +109,51 @@ object PageRescueJs {
         })();
     """.trimIndent()
 
+    /** 检查弹窗结构：把对话框、验证框容器、iframe、以及“又细又宽、在固定定位层里”的元素
+     *  （白线嫌疑）的大小、位置、显示状态逐行列出来，用于查为什么弹窗只剩一条线。
+     *  只读，不改页面。 */
+    fun inspect(): String = """
+        (function() {
+          function brief(el) {
+            var r = el.getBoundingClientRect(), s = getComputedStyle(el);
+            var cls = (typeof el.className === 'string') ? el.className.trim().replace(/\s+/g, '.').slice(0, 50) : '';
+            var t = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '') +
+              ' [' + Math.round(r.width) + 'x' + Math.round(r.height) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ']' +
+              ' pos=' + s.position + ' disp=' + s.display + ' op=' + s.opacity + ' vis=' + s.visibility +
+              ' tf=' + (s.transform === 'none' ? '-' : s.transform.slice(0, 40)) +
+              ' h=' + s.height + ' anim=' + s.animationName;
+            if (el.tagName === 'IFRAME') t += ' src=' + (el.src || '').split('?')[0].slice(0, 100);
+            return t;
+          }
+          function inFixed(e) {
+            var p = e;
+            while (p && p !== document.body) { if (getComputedStyle(p).position === 'fixed') return true; p = p.parentElement; }
+            return false;
+          }
+          function list(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+          var out = [];
+          out.push('视口 ' + innerWidth + 'x' + innerHeight + ' dpr=' + devicePixelRatio +
+                   ' window.turnstile=' + (typeof window.turnstile));
+          function add(title, els) {
+            out.push('## ' + title + ' (' + els.length + ')');
+            els.slice(0, 8).forEach(function(e) { out.push(brief(e)); });
+          }
+          add('对话框', list('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'));
+          add('验证框容器', list('.cf-turnstile,[data-sitekey],input[name=cf-turnstile-response]')
+                .map(function(e) { return e.tagName === 'INPUT' ? e.parentElement : e; }));
+          add('iframe', list('iframe'));
+          var thin = list('body *').filter(function(e) {
+            var r = e.getBoundingClientRect();
+            return r.height <= 6 && r.width >= 150 && getComputedStyle(e).display !== 'none' && inFixed(e);
+          });
+          add('固定层里又细又宽的元素（白线嫌疑）', thin);
+          thin.slice(0, 3).forEach(function(e) {
+            if (e.parentElement) out.push('  上一层: ' + brief(e.parentElement));
+          });
+          return out.join('\n');
+        })();
+    """.trimIndent()
+
     /** 页面加载后挂一个观察器：一旦出现验证框、而且在屏幕外，就自动拉进来。
      *  只在“确实看不见”时才动，不影响正常显示的页面。 */
     fun watcher(): String = """
