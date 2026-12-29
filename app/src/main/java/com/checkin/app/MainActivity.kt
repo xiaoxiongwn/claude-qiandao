@@ -233,8 +233,8 @@ fun AddSiteDialog(initial: Site? = null, onDismiss: () -> Unit, onSave: (Site) -
                 OutlinedTextField(name, { name = it }, label = { Text("名字，如 FreeCloud") })
                 OutlinedTextField(home, { home = it }, label = { Text("首页/登录地址") })
                 OutlinedTextField(checkin, { checkin = it }, label = { Text("签到页地址（空=用首页）") })
-                OutlinedTextField(btn, { btn = it }, label = { Text("签到按钮文字") })
-                OutlinedTextField(selector, { selector = it }, label = { Text("按钮 CSS 选择器（可选）") })
+                OutlinedTextField(btn, { btn = it }, label = { Text("签到按钮文字（多步用 > 隔开，如 A > B）") })
+                OutlinedTextField(selector, { selector = it }, label = { Text("按钮 CSS 选择器（可选；多步用 || 隔开）") })
                 OutlinedTextField(keyword, { keyword = it }, label = { Text("成功关键词") })
                 Row(
                     Modifier.fillMaxWidth(),
