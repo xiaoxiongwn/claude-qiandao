@@ -25,6 +25,8 @@ import com.checkin.app.data.CheckinLog
 import com.checkin.app.data.Site
 import com.checkin.app.web.AdBlocker
 import com.checkin.app.web.AutoCheckinJs
+import com.checkin.app.web.ClickRunner
+import com.checkin.app.web.ClickSteps
 import com.checkin.app.web.PageRescueJs
 import com.checkin.app.web.UserAgents
 import com.checkin.app.web.ProxyHelper
@@ -70,6 +72,8 @@ fun WebViewScreen(
     var finished by remember { mutableStateOf(false) }
     // 结果条可以手动关掉，关掉后网页能用满整个屏幕。
     var showResult by remember { mutableStateOf(true) }
+    // 多步点击（“A > B”）的执行器：每个页面一个。
+    val clickRunner = remember { ClickRunner() }
     // 诊断记录：被拦截的请求、加载失败、JS 报错、弹窗事件。续期灰屏时点底部“诊断”查看。
     // 只记不带参数的网址（去掉 ? 后面的部分），避免把登录令牌记下来。
     val diag = remember { java.util.concurrent.ConcurrentLinkedQueue<String>() }
@@ -187,9 +191,23 @@ fun WebViewScreen(
                     text = { Text("手动点签到") },
                     onClick = {
                         menuOpen = false
-                        webView?.evaluateJavascript(
-                            AutoCheckinJs.clickScript(site.buttonText, site.buttonSelector), null
-                        )
+                        val v = webView
+                        if (v != null && ClickSteps.isMulti(site.buttonText, site.buttonSelector)) {
+                            // 多步：按顺序点，每步等按钮出现；只点，不回报成功/失败。
+                            if (clickRunner.isRunning()) {
+                                status = "多步点击正在进行中…"
+                            } else {
+                                clickRunner.reset()
+                                clickRunner.start(
+                                    v, scope, site.buttonText, site.buttonSelector, site.successKeyword,
+                                    report = false, onStatus = { status = it }, onResult = { _, _ -> }
+                                )
+                            }
+                        } else {
+                            v?.evaluateJavascript(
+                                AutoCheckinJs.clickScript(site.buttonText, site.buttonSelector), null
+                            )
+                        }
                     }
                 )
                 DropdownMenuItem(
@@ -420,6 +438,19 @@ fun WebViewScreen(
                                 view.evaluateJavascript(PageRescueJs.watcher(), null)
                             }
                             if (!auto) { status = "已打开，请手动登录"; return }
+                            // 多步点击（按钮文字里有 > ）：交给 ClickRunner 逐步点。
+                            // Cloudflare 整页验证页上不点；翻页会再次进到这里，运行中/已完成时会被忽略。
+                            if (ClickSteps.isMulti(site.buttonText, site.buttonSelector)) {
+                                if (!onCfChallenge) {
+                                    clickRunner.start(
+                                        view, scope, site.buttonText, site.buttonSelector, site.successKeyword,
+                                        report = true,
+                                        onStatus = { status = it },
+                                        onResult = { ok, msg -> handleResult(ok, msg) }
+                                    )
+                                }
+                                return
+                            }
                             scope.launch {
                                 delay(1500)
                                 view.evaluateJavascript(AutoCheckinJs.clickScript(site.buttonText, site.buttonSelector)) { r ->
