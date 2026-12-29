@@ -27,7 +27,9 @@ import com.checkin.app.web.AdBlocker
 import com.checkin.app.web.AutoCheckinJs
 import com.checkin.app.web.ClickRunner
 import com.checkin.app.web.ClickSteps
+import com.checkin.app.web.PageInspectJs
 import com.checkin.app.web.PageRescueJs
+import com.checkin.app.web.TelegramLoginJs
 import com.checkin.app.web.UserAgents
 import com.checkin.app.web.ProxyHelper
 import kotlinx.coroutines.delay
@@ -102,7 +104,12 @@ fun WebViewScreen(
     })
 
     // 全屏时隐藏状态栏和导航栏（上滑边缘可临时呼出）；离开页面一定要恢复。
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    val localCtx = androidx.compose.ui.platform.LocalContext.current
+    val activity = localCtx as? android.app.Activity
+    // 自动点 Telegram 登录按钮：开关 + 每次打开页面最多自动点 2 次，防止登录失败时一直循环。
+    var tgUi by remember { mutableStateOf(TelegramLoginJs.isEnabled(localCtx)) }
+    val tgOn = remember { java.util.concurrent.atomic.AtomicBoolean(TelegramLoginJs.isEnabled(localCtx)) }
+    val tgAttempts = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     LaunchedEffect(fullscreen) {
         val w = activity?.window ?: return@LaunchedEffect
         val c = androidx.core.view.WindowCompat.getInsetsController(w, w.decorView)
@@ -142,6 +149,15 @@ fun WebViewScreen(
             showDiag = true
         }
     }
+    // 页面空白时用：看内容有没有渲染出来、哪一层高度是 0 或被裁掉。
+    fun inspectLayout() {
+        webView?.evaluateJavascript(PageInspectJs.layout()) { r ->
+            val txt = (r ?: "").removeSurrounding("\"")
+                .replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+            txt.lines().forEach { logDiag("页面结构：" + it.take(300)) }
+            showDiag = true
+        }
+    }
     fun openInSystemBrowser() {
         val u = webView?.url ?: site.homeUrl
         try {
@@ -174,6 +190,10 @@ fun WebViewScreen(
                 DropdownMenuItem(
                     text = { Text("检查弹窗结构（弹窗只剩一条线时用，再发我）") },
                     onClick = { menuOpen = false; inspectPage() }
+                )
+                DropdownMenuItem(
+                    text = { Text("检查页面结构（页面一片空白时用，再发我）") },
+                    onClick = { menuOpen = false; inspectLayout() }
                 )
                 DropdownMenuItem(
                     text = { Text("用系统浏览器打开当前页") },
@@ -213,6 +233,15 @@ fun WebViewScreen(
                 DropdownMenuItem(
                     text = { Text(if (blockAdsUi) "屏蔽广告：开（点此关闭）" else "屏蔽广告：关（点此开启）") },
                     onClick = { menuOpen = false; setBlockAds(!blockAdsUi) }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (tgUi) "自动点 Telegram 登录按钮：开（点此关闭）" else "自动点 Telegram 登录按钮：关（点此开启）") },
+                    onClick = {
+                        menuOpen = false
+                        tgUi = !tgUi
+                        tgOn.set(tgUi)
+                        TelegramLoginJs.setEnabled(localCtx, tgUi)
+                    }
                 )
                 DropdownMenuItem(text = { Text("刷新") }, onClick = { menuOpen = false; webView?.reload() })
                 DropdownMenuItem(text = { Text("诊断") }, onClick = { menuOpen = false; showDiag = true })
@@ -436,6 +465,25 @@ fun WebViewScreen(
                                 // 弹窗/验证框掉到屏幕外时自动拉回来；桌面视图每次翻页后重新套用。
                                 if (wideOn.get()) view.evaluateJavascript(PageRescueJs.wideViewport(1024), null)
                                 view.evaluateJavascript(PageRescueJs.watcher(), null)
+                                // 登录页上有 Telegram 登录按钮（说明没登录）：等它渲染出来后替你点一下。
+                                if (tgOn.get() && tgAttempts.get() < 2) {
+                                    view.postDelayed({
+                                        view.evaluateJavascript(TelegramLoginJs.locate()) { r ->
+                                            val p = (r ?: "").trim('"').split(",").mapNotNull { it.toDoubleOrNull() }
+                                            if (p.size < 5 || p[2] <= 0.0) return@evaluateJavascript
+                                            val f = view.width / p[2]
+                                            val x = ((p[0] - p[3]) * f).toFloat()
+                                            val y = ((p[1] - p[4]) * f).toFloat()
+                                            if (x < 0f || y < 0f || x > view.width || y > view.height) {
+                                                logDiag("Telegram 登录按钮在屏幕外，没有自动点")
+                                                return@evaluateJavascript
+                                            }
+                                            tgAttempts.incrementAndGet()
+                                            logDiag("自动点 Telegram 登录按钮（${x.toInt()},${y.toInt()}）")
+                                            TelegramLoginJs.tap(view, x, y)
+                                        }
+                                    }, 1500)
+                                }
                             }
                             if (!auto) { status = "已打开，请手动登录"; return }
                             // 多步点击（按钮文字里有 > ）：交给 ClickRunner 逐步点。
