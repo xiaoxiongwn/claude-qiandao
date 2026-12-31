@@ -5,7 +5,9 @@ import android.os.Build
 import android.os.Bundle
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,7 +24,9 @@ import com.checkin.app.ui.LogScreen
 import com.checkin.app.ui.WebViewScreen
 import com.checkin.app.web.CookieUtil
 import com.checkin.app.worker.CheckinWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,6 +67,66 @@ fun CheckinApp(dao: SiteDao) {
     var schedMinute by remember { mutableStateOf(CheckinWorker.getScheduledTime(context).second) }
     var schedEnabled by remember { mutableStateOf(CheckinWorker.isScheduleEnabled(context)) }
 
+    fun toast(msg: String) =
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+
+    // 导出：把网站设置写成 JSON 文件，存到你选的位置（比如“下载”文件夹），重装 App 后还在。
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            val msg = try {
+                val text = BackupUtil.toJson(sites, schedHour, schedMinute, schedEnabled)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                }
+                "已导出 ${sites.size} 个网站"
+            } catch (e: Exception) {
+                "导出失败：${e.message}"
+            }
+            toast(msg)
+        }
+    }
+    // 导入：读备份文件，新增其中的网站（名称和首页网址都相同的已存在的会跳过），并恢复定时设置。
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            val msg = try {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                val parsed = BackupUtil.parse(text)
+                var added = 0
+                var skipped = 0
+                for (s in parsed.sites) {
+                    if (sites.any { it.name == s.name && it.homeUrl == s.homeUrl }) { skipped++; continue }
+                    dao.insert(s)
+                    added++
+                }
+                var sched = ""
+                val h = parsed.schedHour
+                val m = parsed.schedMinute
+                if (h != null && m != null && h in 0..23 && m in 0..59) {
+                    schedHour = h; schedMinute = m
+                    CheckinWorker.saveScheduledTime(context, h, m)
+                    sched = "，定时 %02d:%02d".format(h, m)
+                }
+                parsed.schedEnabled?.let {
+                    schedEnabled = it
+                    CheckinWorker.setScheduleEnabled(context, it)
+                }
+                "已导入 $added 个网站" + (if (skipped > 0) "，跳过 $skipped 个已存在的" else "") + sched +
+                    "。登录状态不在备份里，请重新登录一次。"
+            } catch (e: IllegalArgumentException) {
+                e.message ?: "导入失败"
+            } catch (e: Exception) {
+                "导入失败：${e.message}"
+            }
+            toast(msg)
+        }
+    }
+
     fun saveLog(site: Site, ok: Boolean, mode: String, msg: String) {
         scope.launch { dao.insertLog(CheckinLog(siteId = site.id, siteName = site.name, success = ok, mode = mode, message = msg)) }
     }
@@ -71,7 +135,22 @@ fun CheckinApp(dao: SiteDao) {
         Scaffold(
             // 打开网站时不显示这条标题栏：页面自己有顶栏，而且手机屏幕小，
             // 省下这 64dp 给网页。
-            topBar = { if (openSite == null) TopAppBar(title = { Text("每日签到") }) },
+            topBar = {
+                if (openSite == null) TopAppBar(
+                    title = { Text("每日签到") },
+                    actions = {
+                        // 重装 App 前先导出，装好后再导入，网址/按钮文字/代理都不用重新输入。
+                        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("导入") }
+                        TextButton(onClick = {
+                            if (sites.isEmpty()) toast("还没有网站可以导出")
+                            else exportLauncher.launch(
+                                "checkin-backup-" +
+                                    java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) + ".json"
+                            )
+                        }) { Text("导出") }
+                    }
+                )
+            },
             floatingActionButton = {
                 if (tab == 0 && openSite == null) {
                     FloatingActionButton(onClick = { showAdd = true }) { Text("+") }
@@ -233,7 +312,7 @@ fun AddSiteDialog(initial: Site? = null, onDismiss: () -> Unit, onSave: (Site) -
                 OutlinedTextField(name, { name = it }, label = { Text("名字，如 FreeCloud") })
                 OutlinedTextField(home, { home = it }, label = { Text("首页/登录地址") })
                 OutlinedTextField(checkin, { checkin = it }, label = { Text("签到页地址（空=用首页）") })
-                OutlinedTextField(btn, { btn = it }, label = { Text("签到按钮文字（多步用 > 隔开，如 A > B）") })
+                OutlinedTextField(btn, { btn = it }, label = { Text("按钮文字（多步用 > 隔开；某步没文字就留空，如 > Login）") })
                 OutlinedTextField(selector, { selector = it }, label = { Text("按钮 CSS 选择器（可选；多步用 || 隔开）") })
                 OutlinedTextField(keyword, { keyword = it }, label = { Text("成功关键词") })
                 Row(
