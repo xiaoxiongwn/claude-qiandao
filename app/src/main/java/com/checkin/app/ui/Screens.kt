@@ -27,6 +27,7 @@ import com.checkin.app.web.AdBlocker
 import com.checkin.app.web.AutoCheckinJs
 import com.checkin.app.web.ClickRunner
 import com.checkin.app.web.ClickSteps
+import com.checkin.app.web.LoginReset
 import com.checkin.app.web.PageInspectJs
 import com.checkin.app.web.PageRescueJs
 import com.checkin.app.web.TelegramLoginJs
@@ -82,6 +83,7 @@ fun WebViewScreen(
     fun logDiag(msg: String) { diag.add(msg); while (diag.size > 140) diag.poll() }
     fun shortUrl(u: Any?): String = u.toString().substringBefore("?").take(160)
     var showDiag by remember { mutableStateOf(false) }
+    var showReset by remember { mutableStateOf(false) }
     // 手机屏幕小：全屏隐藏顶部栏和系统栏，网页用满整个屏幕；
     // 桌面视图把页面缩成桌面宽度，一屏装下更多，弹窗不会掉到屏幕下面去。
     var fullscreen by remember { mutableStateOf(false) }
@@ -110,6 +112,7 @@ fun WebViewScreen(
     var tgUi by remember { mutableStateOf(TelegramLoginJs.isEnabled(localCtx)) }
     val tgOn = remember { java.util.concurrent.atomic.AtomicBoolean(TelegramLoginJs.isEnabled(localCtx)) }
     val tgAttempts = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val tgPolling = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     LaunchedEffect(fullscreen) {
         val w = activity?.window ?: return@LaunchedEffect
         val c = androidx.core.view.WindowCompat.getInsetsController(w, w.decorView)
@@ -158,6 +161,26 @@ fun WebViewScreen(
             showDiag = true
         }
     }
+    // 清除登录之后：把数据库里保存的 Cookie 快照也更新掉（不然后台签到还在用旧账号的），
+    // 重置“已点过”的状态，再重新打开首页。
+    fun afterReset(msg: String) {
+        showReset = false
+        tgAttempts.set(0)
+        clickRunner.reset()
+        onCookieSaved(android.webkit.CookieManager.getInstance().getCookie(site.homeUrl) ?: "")
+        logDiag(msg)
+        status = msg
+        webView?.loadUrl(site.homeUrl)
+    }
+    // 找只有图标的按钮的选择器：列出看得见的按钮/链接。
+    fun listButtons() {
+        webView?.evaluateJavascript(PageInspectJs.buttons()) { r ->
+            val txt = (r ?: "").removeSurrounding("\"")
+                .replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+            txt.lines().forEach { logDiag("按钮：" + it.take(300)) }
+            showDiag = true
+        }
+    }
     fun openInSystemBrowser() {
         val u = webView?.url ?: site.homeUrl
         try {
@@ -194,6 +217,10 @@ fun WebViewScreen(
                 DropdownMenuItem(
                     text = { Text("检查页面结构（页面一片空白时用，再发我）") },
                     onClick = { menuOpen = false; inspectLayout() }
+                )
+                DropdownMenuItem(
+                    text = { Text("列出页面上的按钮（找图标按钮的选择器用）") },
+                    onClick = { menuOpen = false; listButtons() }
                 )
                 DropdownMenuItem(
                     text = { Text("用系统浏览器打开当前页") },
@@ -242,6 +269,10 @@ fun WebViewScreen(
                         tgOn.set(tgUi)
                         TelegramLoginJs.setEnabled(localCtx, tgUi)
                     }
+                )
+                DropdownMenuItem(
+                    text = { Text("切换账号 / 清除登录…") },
+                    onClick = { menuOpen = false; showReset = true }
                 )
                 DropdownMenuItem(text = { Text("刷新") }, onClick = { menuOpen = false; webView?.reload() })
                 DropdownMenuItem(text = { Text("诊断") }, onClick = { menuOpen = false; showDiag = true })
@@ -465,24 +496,34 @@ fun WebViewScreen(
                                 // 弹窗/验证框掉到屏幕外时自动拉回来；桌面视图每次翻页后重新套用。
                                 if (wideOn.get()) view.evaluateJavascript(PageRescueJs.wideViewport(1024), null)
                                 view.evaluateJavascript(PageRescueJs.watcher(), null)
-                                // 登录页上有 Telegram 登录按钮（说明没登录）：等它渲染出来后替你点一下。
-                                if (tgOn.get() && tgAttempts.get() < 2) {
-                                    view.postDelayed({
-                                        view.evaluateJavascript(TelegramLoginJs.locate()) { r ->
-                                            val p = (r ?: "").trim('"').split(",").mapNotNull { it.toDoubleOrNull() }
-                                            if (p.size < 5 || p[2] <= 0.0) return@evaluateJavascript
-                                            val f = view.width / p[2]
-                                            val x = ((p[0] - p[3]) * f).toFloat()
-                                            val y = ((p[1] - p[4]) * f).toFloat()
-                                            if (x < 0f || y < 0f || x > view.width || y > view.height) {
-                                                logDiag("Telegram 登录按钮在屏幕外，没有自动点")
-                                                return@evaluateJavascript
+                                // 登录页上有 Telegram 登录按钮（说明没登录）：按钮可能要等脚本加载，
+                                // 或者要先点开菜单里的 Login 才出现，所以最多轮询约 20 秒，出现后替你点一下。
+                                if (tgOn.get() && tgAttempts.get() < 2 && tgPolling.compareAndSet(false, true)) {
+                                    scope.launch {
+                                        try {
+                                            var tries = 0
+                                            while (tries < 14) {
+                                                delay(1500)
+                                                tries++
+                                                val r = ClickSteps.eval(view, TelegramLoginJs.locate()) ?: continue
+                                                val p = r.trim('"').split(",").mapNotNull { it.toDoubleOrNull() }
+                                                if (p.size < 5 || p[2] <= 0.0) continue
+                                                val f = view.width / p[2]
+                                                val x = ((p[0] - p[3]) * f).toFloat()
+                                                val y = ((p[1] - p[4]) * f).toFloat()
+                                                if (x < 0f || y < 0f || x > view.width || y > view.height) {
+                                                    logDiag("Telegram 登录按钮在屏幕外，没有自动点")
+                                                    break
+                                                }
+                                                tgAttempts.incrementAndGet()
+                                                logDiag("自动点 Telegram 登录按钮（${x.toInt()},${y.toInt()}）")
+                                                TelegramLoginJs.tap(view, x, y)
+                                                break
                                             }
-                                            tgAttempts.incrementAndGet()
-                                            logDiag("自动点 Telegram 登录按钮（${x.toInt()},${y.toInt()}）")
-                                            TelegramLoginJs.tap(view, x, y)
+                                        } finally {
+                                            tgPolling.set(false)
                                         }
-                                    }, 1500)
+                                    }
                                 }
                             }
                             if (!auto) { status = "已打开，请手动登录"; return }
@@ -572,6 +613,39 @@ fun WebViewScreen(
         }
     }
     } // Box
+
+    if (showReset) {
+        AlertDialog(
+            onDismissRequest = { showReset = false },
+            title = { Text("切换账号 / 清除登录") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("清除后要重新登录。按你想换的东西选一种：",
+                        Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        val n = LoginReset.clearSite(site, keepCloudflare = true)
+                        afterReset("已清除本站登录（$n 项，保留 Cloudflare 验证）")
+                    }) { Text("只清除本站登录") }
+                    Text("相当于在网站上退出登录。但用 Telegram/Discord 登录的站，它们那边还记着你，再点登录会直接用回原来的账号。",
+                        Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        val n = LoginReset.clearSite(site, keepCloudflare = true) + LoginReset.clearTelegram()
+                        afterReset("已清除本站和 Telegram 登录（$n 项）")
+                    }) { Text("清除本站 + Telegram 登录") }
+                    Text("换 Telegram 账号用：蓝色按钮不会再显示原来的账号，登录时要输入手机号。",
+                        Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        LoginReset.clearEverything()
+                        afterReset("已清除所有网站的 Cookie 和本地存储")
+                    }) { Text("清除所有网站数据") }
+                    Text("所有网站的 Cookie 和本地存储全部清空，包括 Discord 的登录和 Cloudflare 验证，所有站都要重新登录。换 Discord 账号要用这一项。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showReset = false }) { Text("取消") } }
+        )
+    }
 
     if (showDiag) {
         // 第一行写明环境：系统 WebView 版本太旧时，新网站的弹窗样式可能整个渲染不出来。
