@@ -4,10 +4,13 @@ package com.checkin.app.web
  *  找到就点，返回 "clicked:<按钮文字>"；找不到返回 "not_found"。
  *  页面加载完等 1.5 秒再跑，给 SPA 渲染留时间。 */
 object AutoCheckinJs {
-    fun clickScript(buttonText: String, selector: String): String = """
+    /** requireVisible=true（多步点击用）：选择器只点“看得见”的元素，看不见就算没找到，
+     *  让调用方继续等（比如菜单还没展开）。默认 false，和原来一样：没有可见的就点第一个匹配。 */
+    fun clickScript(buttonText: String, selector: String, requireVisible: Boolean = false): String = """
         (function() {
           var text = ${jsString(buttonText)};
           var sel = ${jsString(selector)};
+          var reqVis = ${if (requireVisible) "true" else "false"};
           function visible(el) {
             if (!el) return false;
             var r = el.getBoundingClientRect();
@@ -21,7 +24,13 @@ object AutoCheckinJs {
               if (t && t.indexOf(text) !== -1 && visible(els[i])) { btn = els[i]; break; }
             }
           }
-          if (!btn && sel) btn = document.querySelector(sel);
+          if (!btn && sel) {
+            var cands = document.querySelectorAll(sel);
+            for (var j = 0; j < cands.length; j++) {
+              if (visible(cands[j])) { btn = cands[j]; break; }
+            }
+            if (!btn && !reqVis && cands.length) btn = cands[0];
+          }
           if (!btn) return 'not_found';
           btn.scrollIntoView({block: 'center'});
           btn.click();

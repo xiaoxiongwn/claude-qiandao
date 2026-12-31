@@ -15,11 +15,18 @@ import kotlin.coroutines.resume
  *  “按钮 CSS 选择器”多步时用 || 隔开，第几个对应第几步，没写的步骤只按文字找。
  *  只写一个文字（没有 > 或 |）时，完全是原来的单步行为。 */
 object ClickSteps {
-    /** 文字分隔符：> ＞ → | 或换行。 */
-    private val TEXT_SEP = Regex("\\s*(?:>|＞|→|\\||\\n)\\s*")
+    /** 文字分隔符：>> > ＞ → || | 或换行。 */
+    private val TEXT_SEP = Regex("\\s*(?:>>|>|＞|→|\\|\\||\\||\\n)\\s*")
 
-    fun parseTexts(raw: String): List<String> =
-        raw.split(TEXT_SEP).map { it.trim() }.filter { it.isNotEmpty() }
+    /** 按位置返回每一步的文字。某一步没有文字（比如只有图标的菜单按钮）就留空，
+     *  用选择器找：文字栏写  "> Login"（第 1 步留空，第 2 步点 Login）。末尾的空步骤会被去掉。 */
+    fun parseTexts(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val parts = raw.split(TEXT_SEP).map { it.trim() }
+        var end = parts.size
+        while (end > 0 && parts[end - 1].isEmpty()) end--
+        return parts.subList(0, end)
+    }
 
     /** 选择器按 || 分隔，保留空位，这样第 N 个位置对应第 N 步。 */
     fun parseSelectors(raw: String): List<String> =
@@ -71,12 +78,13 @@ class ClickRunner {
                 for (i in 0 until n) {
                     val label = texts.getOrNull(i) ?: ""
                     val sel = sels.getOrNull(i) ?: ""
+                    if (label.isBlank() && sel.isBlank()) continue // 这一步既没文字也没选择器，跳过
                     val shown = if (label.isNotBlank()) "“$label”" else sel
                     onStatus("第 ${i + 1}/$n 步：等待按钮 $shown …")
                     val deadline = System.currentTimeMillis() + (if (i == 0) 20_000L else 25_000L)
                     var clicked = false
                     while (System.currentTimeMillis() < deadline) {
-                        val r = ClickSteps.eval(view, AutoCheckinJs.clickScript(label, sel))
+                        val r = ClickSteps.eval(view, AutoCheckinJs.clickScript(label, sel, requireVisible = true))
                         if (r != null && r.contains("clicked")) { clicked = true; break }
                         delay(1000)
                     }

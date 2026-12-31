@@ -6,6 +6,29 @@ package com.checkin.app.web
  *   - 有内容，但容器高度是 0 / display:none / opacity:0 / 被 overflow 裁掉 → 是布局或样式问题；
  *   - 内容在，但文档高度很小 → 页面自己的高度（如 100vh）算错了。 */
 object PageInspectJs {
+    /** 列出页面上“看得见”的按钮和链接（标签、id、class、文字、aria-label、位置），
+     *  用来给只有图标的按钮（如三条横杠的菜单）找 CSS 选择器。先把菜单点开再用，能看到菜单里的项。 */
+    fun buttons(): String = """
+        (function() {
+          var els = document.querySelectorAll('button, a, [role=button], input[type=button], input[type=submit], [aria-label]');
+          var out = [];
+          for (var i = 0; i < els.length && out.length < 40; i++) {
+            var e = els[i];
+            var r = e.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0 || getComputedStyle(e).visibility === 'hidden') continue;
+            var cls = (typeof e.className === 'string') ? e.className.trim().replace(/\s+/g, '.').slice(0, 40) : '';
+            var txt = (e.innerText || e.value || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+            var al = e.getAttribute('aria-label') || '';
+            var ac = e.getAttribute('aria-controls') || '';
+            var href = (e.getAttribute('href') || '').slice(0, 40);
+            out.push(e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (cls ? '.' + cls : '') +
+              ' 文字=' + txt + (al ? ' aria-label=' + al : '') + (ac ? ' aria-controls=' + ac : '') +
+              (href ? ' href=' + href : '') + ' [' + Math.round(r.left) + ',' + Math.round(r.top) + ']');
+          }
+          return '可见的按钮/链接（最多 40 个）\n' + out.join('\n');
+        })();
+    """.trimIndent()
+
     fun layout(): String = """
         (function() {
           function brief(el) {
